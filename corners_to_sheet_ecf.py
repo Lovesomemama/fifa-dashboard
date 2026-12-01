@@ -1737,6 +1737,7 @@ def check_console(book, g, m, j):
 # settings. LINK_COPIES=1: for every sheet with the corners marker (AH103) except Console 1 that has no own
 # helper yet -> duplicate Corners_Model as "Corners_Model <copy>", re-point it to the copy's chips/settings,
 # re-point the copy's corners formulas and its 2 corner charts to that helper. Goals cells are not touched.
+from types import SimpleNamespace as types_ns
 COPY_ZONES = ("A18:K35", "M18:N35", "P18:AD35", "AH103:AI126")
 
 
@@ -1782,24 +1783,29 @@ def link_console_copies(book):
 
     for t in copies:
         hname = f"{HS} {t}"[:100]
-        if hname in titles:
-            print(f"copies: '{t}' already linked to '{hname}' -> skipped")
-            continue
         ws = titles[t]
-        r = retry(book.batch_update, {"requests": [{"duplicateSheet": {
-            "sourceSheetId": hs.id, "newSheetName": hname, "insertSheetIndex": len(book.worksheets())}}]})
-        hid = r["replies"][0]["duplicateSheet"]["properties"]["sheetId"]
-        reqs = [fr(qn(C1), qn(t), sheetId=hid)]                       # helper -> chips/settings of the copy
+        fresh = hname not in titles
+        if fresh:
+            r = retry(book.batch_update, {"requests": [{"duplicateSheet": {
+                "sourceSheetId": hs.id, "newSheetName": hname, "insertSheetIndex": len(book.worksheets())}}]})
+            hid = r["replies"][0]["duplicateSheet"]["properties"]["sheetId"]
+        else:
+            hid = titles[hname].id
+            print(f"copies: '{t}' already has '{hname}' -> only re-checking its formulas")
+        reqs = [fr(qn(C1), qn(t), sheetId=hid)] if fresh else []      # helper -> chips/settings of the copy
         for z in COPY_ZONES:
-            reqs.append(fr(qn(HS), qn(hname), range=grid(ws.id, z)))  # copy -> its own helper
+            # Sheets stores refs to a sheet without spaces unquoted (Corners_Model!A2) -> replace both forms
+            reqs.append(fr(qn(HS), qn(hname), range=grid(ws.id, z)))
+            reqs.append(fr(HS + "!", qn(hname), range=grid(ws.id, z)))
             reqs.append(fr(qn(C1), qn(t), range=grid(ws.id, z)))      # copy -> its own settings
         try:
             res = retry(book.batch_update, {"requests": reqs})
         except Exception:
-            retry(book.batch_update, {"requests": [{"deleteSheet": {"sheetId": hid}}]})   # no half-linked copy
+            if fresh:
+                retry(book.batch_update, {"requests": [{"deleteSheet": {"sheetId": hid}}]})   # no half-linked copy
             raise
-        n = sum(x.get("findReplace", {}).get("formulasChanged", 0) for x in res.get("replies", []))
-        titles[hname] = None
+        n = sum(x.get("findReplace", {}).get("occurrencesChanged", 0) for x in res.get("replies", []))
+        titles[hname] = types_ns(id=hid)
         n_ch = 0
         for ch in charts_of.get(ws.id, []):
             if f'"sheetId": {hs.id}' in json.dumps(ch.get("spec", {})):
@@ -1809,7 +1815,7 @@ def link_console_copies(book):
                     n_ch += 1
                 except Exception as e:
                     print(f"copies: chart {ch['chartId']} in '{t}' not re-pointed: {str(e)[:120]}")
-        print(f"copies: '{t}' -> '{hname}': {n} formulas re-pointed, {n_ch} charts re-pointed")
+        print(f"copies: '{t}' -> '{hname}': {n} references re-pointed, {n_ch} charts re-pointed")
 
 
 if X_ID_RAW:
