@@ -1753,7 +1753,9 @@ def link_console_copies(book):
         if t.startswith(HS + " ") and t[len(HS) + 1:] not in titles:
             retry(book.del_worksheet, titles.pop(t))
             print(f"copies: removed orphan helper '{t}'")
-    cand = [t for t in titles if t != C1 and t != HS and not t.startswith(HS + " ")]
+    mr, mc = int(re.sub(r"\D", "", X_MARK_CELL)), colnum(re.sub(r"\d", "", X_MARK_CELL))
+    cand = [t for t, w in titles.items() if t != C1 and t != HS and not t.startswith(HS + " ")
+            and w.row_count >= mr and w.col_count >= mc]          # small sheets (H2H, Lists...) cannot hold it
     marks = retry(book.values_batch_get, [qn(t) + X_MARK_CELL for t in cand]).get("valueRanges", [])
     copies = [t for t, vr in zip(cand, marks) if str((vr.get("values") or [[""]])[0][0]).startswith("УГЛОВЫЕ")]
     if not copies:
