@@ -1732,6 +1732,84 @@ def check_console(book, g, m, j):
     write_ws("Corners_Check", rep, book=book)
 
 
+# ---------------- copies of Console 1 (e.g. "Kopie von Console 1") ----------------
+# A copied sheet still points to 'Corners_Model' (chips of the ORIGINAL Console 1) and to the original
+# settings. LINK_COPIES=1: for every sheet with the corners marker (AH103) except Console 1 that has no own
+# helper yet -> duplicate Corners_Model as "Corners_Model <copy>", re-point it to the copy's chips/settings,
+# re-point the copy's corners formulas and its 2 corner charts to that helper. Goals cells are not touched.
+COPY_ZONES = ("A18:K35", "M18:N35", "P18:AD35", "AH103:AI126")
+
+
+def link_console_copies(book):
+    qn = lambda t: "'" + t.replace("'", "''") + "'!"
+    sheets = book.worksheets()
+    titles = {w.title: w for w in sheets}
+    if HS not in titles:
+        print(f"copies: {HS} not found -> nothing to link")
+        return
+    hs = titles[HS]
+    # orphan helpers (their copy was deleted)
+    for t in list(titles):
+        if t.startswith(HS + " ") and t[len(HS) + 1:] not in titles:
+            retry(book.del_worksheet, titles.pop(t))
+            print(f"copies: removed orphan helper '{t}'")
+    cand = [t for t in titles if t != C1 and t != HS and not t.startswith(HS + " ")]
+    marks = retry(book.values_batch_get, [qn(t) + X_MARK_CELL for t in cand]).get("valueRanges", [])
+    copies = [t for t, vr in zip(cand, marks) if str((vr.get("values") or [[""]])[0][0]).startswith("УГЛОВЫЕ")]
+    if not copies:
+        print("copies: no copies of the corners block found")
+        return
+    meta = book.fetch_sheet_metadata({"fields": "sheets(properties(sheetId,title),charts(chartId,spec))"})
+    charts_of = {s["properties"]["sheetId"]: s.get("charts", []) for s in meta["sheets"]}
+
+    def grid(sid, a1):
+        m = re.fullmatch(r"([A-Z]+)(\d+):([A-Z]+)(\d+)", a1)
+        return {"sheetId": sid, "startRowIndex": int(m.group(2)) - 1, "endRowIndex": int(m.group(4)),
+                "startColumnIndex": colnum(m.group(1)) - 1, "endColumnIndex": colnum(m.group(3))}
+
+    def fr(find, repl, **where):
+        return {"findReplace": {"find": find, "replacement": repl, "matchCase": True, "includeFormulas": True,
+                                **where}}
+
+    def resheet(o, old, new):
+        if isinstance(o, dict):
+            return {k: (new if k == "sheetId" and v == old else resheet(v, old, new)) for k, v in o.items()}
+        if isinstance(o, list):
+            return [resheet(v, old, new) for v in o]
+        return o
+
+    for t in copies:
+        hname = f"{HS} {t}"[:100]
+        if hname in titles:
+            print(f"copies: '{t}' already linked to '{hname}' -> skipped")
+            continue
+        ws = titles[t]
+        r = retry(book.batch_update, {"requests": [{"duplicateSheet": {
+            "sourceSheetId": hs.id, "newSheetName": hname, "insertSheetIndex": len(book.worksheets())}}]})
+        hid = r["replies"][0]["duplicateSheet"]["properties"]["sheetId"]
+        reqs = [fr(qn(C1), qn(t), sheetId=hid)]                       # helper -> chips/settings of the copy
+        for z in COPY_ZONES:
+            reqs.append(fr(qn(HS), qn(hname), range=grid(ws.id, z)))  # copy -> its own helper
+            reqs.append(fr(qn(C1), qn(t), range=grid(ws.id, z)))      # copy -> its own settings
+        try:
+            res = retry(book.batch_update, {"requests": reqs})
+        except Exception:
+            retry(book.batch_update, {"requests": [{"deleteSheet": {"sheetId": hid}}]})   # no half-linked copy
+            raise
+        n = sum(x.get("findReplace", {}).get("formulasChanged", 0) for x in res.get("replies", []))
+        titles[hname] = None
+        n_ch = 0
+        for ch in charts_of.get(ws.id, []):
+            if f'"sheetId": {hs.id}' in json.dumps(ch.get("spec", {})):
+                try:
+                    retry(book.batch_update, {"requests": [{"updateChartSpec": {
+                        "chartId": ch["chartId"], "spec": resheet(ch["spec"], hs.id, hid)}}]})
+                    n_ch += 1
+                except Exception as e:
+                    print(f"copies: chart {ch['chartId']} in '{t}' not re-pointed: {str(e)[:120]}")
+        print(f"copies: '{t}' -> '{hname}': {n} formulas re-pointed, {n_ch} charts re-pointed")
+
+
 if X_ID_RAW:
     X_ID = re.search(r"[-\w]{25,}", X_ID_RAW).group(0)
     xbook = gc.open_by_key(X_ID)
@@ -1748,7 +1826,9 @@ if X_ID_RAW:
         relayout_console(xbook)              # fresh build -> final layout right away
     elif os.environ.get("RELAYOUT_CONSOLE", "0") == "1":
         relayout_console(xbook)              # edit the existing block in place, no rebuild
-    else:
+    elif os.environ.get("LINK_COPIES", "0") != "1":
         print(f"console: data only, {C1} not touched")
+    if os.environ.get("LINK_COPIES", "0") == "1":
+        link_console_copies(xbook)
 else:
     print("GSHEET_ID_CONSOLE not set -> console file skipped")
