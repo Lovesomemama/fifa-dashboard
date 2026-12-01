@@ -17,6 +17,14 @@ on:
         description: "Write Corners_Check: DATA matches without corners + reason"
         type: boolean
         default: false
+      link_copies:
+        description: "Make copies of Console 1 (Kopie von Console 1 ...) use their own chips for corners"
+        type: boolean
+        default: false
+      check_days:
+        description: "Check: how many last days of DATA to check (180 = whole parquet period)"
+        type: string
+        default: "30"
 
 permissions:
   actions: write
@@ -40,6 +48,8 @@ jobs:
           BUILD_CONSOLE: ${{ github.event_name == 'workflow_dispatch' && inputs.build_console && '1' || '0' }}
           RELAYOUT_CONSOLE: ${{ github.event_name == 'workflow_dispatch' && inputs.relayout_console && '1' || '0' }}
           CHECK_CONSOLE: ${{ github.event_name == 'workflow_dispatch' && inputs.check_console && '1' || '0' }}
+          LINK_COPIES: ${{ github.event_name == 'workflow_dispatch' && inputs.link_copies && '1' || '0' }}
+          CHECK_DAYS: ${{ inputs.check_days || '30' }}
       - name: keepalive (re-enable schedule, no commits)
         run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/corners_ecf.yml/enable"
         env:
